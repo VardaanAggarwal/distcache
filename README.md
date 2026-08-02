@@ -28,17 +28,17 @@ Engineered for high throughput and sub-millisecond p50 latency under concurrent 
 
 ```mermaid
 graph TD
-    Client[Client / Application] -->|TCP Text Protocol| Router[Cluster Client Router]
-    Router -->|Consistent Hashing| Ring[CRC32 Hash Ring (150 VNodes/Node)]
+    Client["Client / Application"] -->|TCP Text Protocol| Router["Cluster Client Router"]
+    Router -->|Consistent Hashing| Ring["CRC32 Hash Ring (150 VNodes/Node)"]
     
     Ring -->|Hash: key-1| Node1["Distcache Server 1 (:7171)"]
     Ring -->|Hash: key-2| Node2["Distcache Server 2 (:7172)"]
     Ring -->|Hash: key-3| Node3["Distcache Server 3 (:7173)"]
 
     subgraph Node Storage Architecture
-        Node1 --> Lock[sync.RWMutex]
-        Lock --> LRU[LRU Engine: Doubly Linked List + Map]
-        Lock --> TTL[TTL Map + Asynchronous Reaper Routine]
+        Node1 --> Lock["sync.RWMutex"]
+        Lock --> LRU["LRU Engine: Doubly Linked List + Map"]
+        Lock --> TTL["TTL Map + Asynchronous Reaper Routine"]
     end
 ```
 
