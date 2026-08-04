@@ -56,6 +56,17 @@ func (l *LRU) Put(key string, value []byte) (evictedKey string, evicted bool) {
 	return evictedKey, evicted
 }
 
+// Peek reports whether key is present without promoting it to the front of the
+// recency list. Used by callers that need to inspect a key without counting it
+// as an access.
+func (l *LRU) Peek(key string) ([]byte, bool) {
+	n, exists := l.items[key]
+	if !exists {
+		return nil, false
+	}
+	return n.value, true
+}
+
 func (l *LRU) Delete(key string) bool {
 	n, exists := l.items[key]
 	if !exists {

@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/VardaanAggarwal/distcache/internal/cache"
@@ -16,6 +17,10 @@ type Server struct {
 	listener net.Listener
 	port     int
 	quit     chan struct{}
+	quitOnce sync.Once
+
+	connMu sync.Mutex
+	conns  map[net.Conn]struct{}
 }
 
 func New(c *cache.Cache, port int) *Server {
@@ -23,6 +28,7 @@ func New(c *cache.Cache, port int) *Server {
 		cache: c,
 		port:  port,
 		quit:  make(chan struct{}),
+		conns: make(map[net.Conn]struct{}),
 	}
 }
 
@@ -50,16 +56,40 @@ func (s *Server) Start() error {
 	}
 }
 
+// Stop closes the listener and every connection currently being served.
+//
+// Closing only the listener is not enough: already-accepted connections would
+// keep being served indefinitely, so a "stopped" node would carry on answering
+// existing clients and failover would never trigger.
 func (s *Server) Stop() {
-	close(s.quit)
-	if s.listener != nil {
-		s.listener.Close()
-	}
-	s.cache.Close()
+	s.quitOnce.Do(func() {
+		close(s.quit)
+		if s.listener != nil {
+			s.listener.Close()
+		}
+
+		s.connMu.Lock()
+		for conn := range s.conns {
+			conn.Close()
+		}
+		s.conns = make(map[net.Conn]struct{})
+		s.connMu.Unlock()
+
+		s.cache.Close()
+	})
 }
 
 func (s *Server) handleConnection(conn net.Conn) {
-	defer conn.Close()
+	s.connMu.Lock()
+	s.conns[conn] = struct{}{}
+	s.connMu.Unlock()
+
+	defer func() {
+		s.connMu.Lock()
+		delete(s.conns, conn)
+		s.connMu.Unlock()
+		conn.Close()
+	}()
 
 	scanner := bufio.NewScanner(conn)
 	for scanner.Scan() {
@@ -97,6 +127,23 @@ func (s *Server) execute(raw string) string {
 			return ErrorResponse("key not found")
 		}
 		return OKResponse()
+
+	case CmdTTL:
+		// Reports seconds remaining: -1 for a key stored without an expiry,
+		// (nil) when the key is absent. Clients use this during read repair to
+		// carry a key's expiry across to a replica that missed the write.
+		remaining, ok := s.cache.TTLRemaining(cmd.Key)
+		if !ok {
+			return NilResponse()
+		}
+		if remaining == 0 {
+			return IntResponse(-1)
+		}
+		secs := int(remaining.Seconds())
+		if secs < 1 {
+			secs = 1 // sub-second remainder still needs a positive TTL on the replica
+		}
+		return IntResponse(secs)
 
 	case CmdKeys:
 		keys := s.cache.Keys()

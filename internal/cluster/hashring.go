@@ -95,6 +95,51 @@ func (h *HashRing) GetNode(key string) (string, bool) {
 	return h.nodeMap[h.ring[idx]], true
 }
 
+// GetNodes returns the first count *distinct physical* nodes encountered when
+// walking clockwise from the key's position on the ring.
+//
+// The first entry is the primary (identical to GetNode); the rest are the
+// replicas, in the order a client should fall back to them. Distinctness is the
+// subtle part: with 150 vnodes per node the next several ring positions after a
+// key very often belong to the same physical node, so naively taking the next
+// count vnodes would happily "replicate" a key onto one machine three times.
+//
+// count is clamped to the cluster size, so a 2-node cluster with a replication
+// factor of 3 gets 2 replicas rather than an error.
+func (h *HashRing) GetNodes(key string, count int) ([]string, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	if len(h.ring) == 0 || count <= 0 {
+		return nil, false
+	}
+	if count > len(h.nodes) {
+		count = len(h.nodes)
+	}
+
+	hash := h.hash(key)
+	idx := sort.Search(len(h.ring), func(i int) bool {
+		return h.ring[i] >= hash
+	})
+	if idx == len(h.ring) {
+		idx = 0
+	}
+
+	result := make([]string, 0, count)
+	seen := make(map[string]struct{}, count)
+
+	for i := 0; i < len(h.ring) && len(result) < count; i++ {
+		node := h.nodeMap[h.ring[(idx+i)%len(h.ring)]]
+		if _, dup := seen[node]; dup {
+			continue
+		}
+		seen[node] = struct{}{}
+		result = append(result, node)
+	}
+
+	return result, true
+}
+
 func (h *HashRing) Nodes() []string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()

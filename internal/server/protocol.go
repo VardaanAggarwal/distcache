@@ -15,6 +15,7 @@ const (
 	CmdKeys
 	CmdPing
 	CmdInfo
+	CmdTTL
 	CmdUnknown
 )
 
@@ -56,6 +57,12 @@ func ParseCommand(raw string) (Command, error) {
 		}
 		return Command{Type: CmdDel, Key: parts[1]}, nil
 
+	case "TTL":
+		if len(parts) < 2 {
+			return Command{Type: CmdUnknown}, fmt.Errorf("TTL requires a key")
+		}
+		return Command{Type: CmdTTL, Key: parts[1]}, nil
+
 	case "SET":
 		if len(parts) < 3 {
 			return Command{Type: CmdUnknown}, fmt.Errorf("SET requires key and value")
@@ -66,9 +73,13 @@ func ParseCommand(raw string) (Command, error) {
 			Value: []byte(strings.Join(parts[2:], " ")),
 		}
 
-		// Check for TTL as last argument (if numeric)
+		// Check for TTL as last argument (if numeric).
+		//
+		// The bound is >= 0, not > 0: a TTL of 0 is the documented way to say
+		// "no expiry", so `SET k v 0` must strip the 0 rather than fold it into
+		// the value. Requiring > 0 here silently stored "v 0" as the value.
 		if len(parts) >= 4 {
-			if ttl, err := strconv.Atoi(parts[len(parts)-1]); err == nil && ttl > 0 {
+			if ttl, err := strconv.Atoi(parts[len(parts)-1]); err == nil && ttl >= 0 {
 				c.TTL = ttl
 				c.Value = []byte(strings.Join(parts[2:len(parts)-1], " "))
 			}

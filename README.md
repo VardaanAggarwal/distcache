@@ -59,8 +59,77 @@ graph TD
    - **Proactive Background Reaper:** Asynchronous goroutine periodically sweeps expired keys via `time.Ticker` to prevent memory accumulation.
 
 4. **Goroutine-per-Connection TCP Server (`internal/server`):**
-   - Custom line-oriented protocol (`SET`, `GET`, `DEL`, `KEYS`, `PING`, `INFO`).
-   - Non-blocking server loop with clean graceful shutdown via channel signaling.
+   - Custom line-oriented protocol (`SET`, `GET`, `DEL`, `TTL`, `KEYS`, `PING`, `INFO`).
+   - Graceful shutdown closes the listener *and* every in-flight connection.
+
+5. **N-Way Replication & Failover (`internal/cluster`):**
+   - Each key is stored on the next `N` **distinct physical nodes** clockwise on the ring.
+   - Writes fan out in parallel and succeed on a configurable write quorum.
+   - Reads walk the replica set in ring order and fail over transparently.
+   - Background prober re-admits recovered nodes without a client restart.
+   - Read repair heals replicas that missed a write, preserving remaining TTL.
+
+---
+
+## 🔁 Replication, Failover & Consistency
+
+Run the whole story end to end — 3 nodes in one process, a deliberate node kill, and recovery:
+
+```bash
+go run ./cmd/clusterdemo
+```
+
+```text
+[1] Write a key — it lands on every replica
+   replica set (ring order): [:49520 :49525 :49528]
+     :49520 -> hit  user-42-token
+     :49525 -> hit  user-42-token
+     :49528 -> hit  user-42-token
+
+[2] Kill the primary — reads fail over to a replica
+   GET session:abc123 -> "user-42-token"  ✅ served from a surviving replica
+   healthy nodes now: [:49525 :49528]
+
+[3] Writes still succeed while degraded (quorum = 1)
+[4] Revive the dead node — the prober re-admits it
+[5] Read repair — the revived node is healed on read
+```
+
+### Design notes
+
+**Replica selection must skip duplicate physical nodes.** With 150 vnodes per node, the next
+several ring positions after a key very often belong to the *same* machine — so naively taking
+the next `N` vnodes would "replicate" a key onto one box three times and provide no redundancy
+at all. `HashRing.GetNodes` walks the ring collecting distinct physical nodes.
+
+**One connection per node, serialised.** The protocol is line-oriented with no request IDs, so
+two goroutines sharing a connection could interleave commands and each read back the other's
+reply. Each `nodeConn` therefore holds a mutex across the whole request/response pair.
+Request IDs and pipelining are the natural next step if a single node became the bottleneck.
+
+**One transparent retry before declaring a node down.** A pooled TCP connection can be closed
+by the peer while idle, and that only surfaces as an error on next use. Without the retry,
+every idle timeout would look like a node failure and trigger a pointless failover.
+
+**Read repair carries the TTL.** Repair reads the source replica's remaining TTL with the `TTL`
+command before writing back. Repairing without it would resurrect the key as immortal on the
+replicas — a repair that silently breaks expiry is worse than no repair.
+
+### Consistency model — stated honestly
+
+This is an **AP** system, and the trade-offs are deliberate:
+
+| Property | Status |
+|:---|:---|
+| Write durability | Quorum-acknowledged, configurable (`W=1` by default) |
+| Conflict resolution | Last-writer-wins per replica, by arrival order |
+| Consensus | ❌ None — no Raft/Paxos, no vector clocks |
+| Anti-entropy | ❌ None — a key never read again stays divergent |
+| Membership | ❌ Static — the node list is configured, not gossiped |
+
+For a **cache**, where the fallback on a miss is to recompute from the source of truth, this is
+the right trade. It would not be acceptable for a datastore. Gossip-based membership, hinted
+handoff and Merkle-tree anti-entropy are the next things to build.
 
 ---
 
@@ -120,6 +189,7 @@ make test
 | **`SET`** | `SET key value [ttl_seconds]` | `+OK` |
 | **`GET`** | `GET key` | `$value` or `(nil)` |
 | **`DEL`** | `DEL key` | `+OK` or `-ERR key not found` |
+| **`TTL`** | `TTL key` | `*seconds`, `*-1` (no expiry), or `(nil)` |
 | **`KEYS`** | `KEYS` | `1) key1 \n 2) key2` |
 | **`PING`** | `PING` | `+PONG` |
 | **`INFO`** | `INFO` | Key metrics output |

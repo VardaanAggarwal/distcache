@@ -113,6 +113,35 @@ func (c *Cache) Delete(key string) bool {
 	return ok
 }
 
+// TTLRemaining reports how long key has left before it expires.
+//
+// ok is false when the key is absent or already expired. A zero duration with
+// ok == true means the key exists but was stored without an expiry, matching the
+// SET convention where a TTL of 0 means "never expire".
+//
+// This exists so a client performing read repair can copy a key to a replica
+// without flattening its expiry — repairing a key as immortal would be worse
+// than not repairing it at all.
+func (c *Cache) TTLRemaining(key string) (time.Duration, bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if _, exists := c.lru.Peek(key); !exists {
+		return 0, false
+	}
+
+	exp, hasTTL := c.ttls[key]
+	if !hasTTL {
+		return 0, true
+	}
+
+	remaining := time.Until(exp)
+	if remaining <= 0 {
+		return 0, false // expired but not yet reaped
+	}
+	return remaining, true
+}
+
 func (c *Cache) Keys() []string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
