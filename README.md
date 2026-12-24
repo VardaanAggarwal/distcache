@@ -12,14 +12,14 @@
 
 Engineered for high throughput and sub-millisecond p50 latency under concurrent loads.
 
-*Tested on Apple M-series (50 concurrent worker threads, 10,000 TCP operations):*
+*One node on an Apple M1 laptop, over loopback: 50 concurrent clients, 10,000 `SET` operations per run. Ranges are the lowest and highest result across repeated runs, with other apps open:*
 
 | Metric | Result |
 |:---|:---|
-| **Throughput** | **119,055 ops/sec** |
-| **p50 Latency** | **296 µs** |
-| **p95 Latency** | **1.10 ms** |
-| **p99 Latency** | **1.41 ms** |
+| **Throughput** (16 runs) | **124K–244K ops/sec** |
+| **p50 Latency** (10 runs) | **32–250 µs** |
+| **p95 Latency** (10 runs) | **0.10–1.09 ms** |
+| **p99 Latency** (16 runs) | **0.49–2.94 ms** |
 | **Data Race Safety** | **0 race conditions (`go test -race`)** |
 
 ---
